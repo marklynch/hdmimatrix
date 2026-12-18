@@ -144,6 +144,41 @@ class BaseHDMIMatrix(ABC):
             return f"{prefix}: {self._last_connect_error}"
         return prefix
 
+    # Commands that can change output power: one output or all outputs on or
+    # off ("@OUTnn." / "$OUTnn."), and the matrix's own power.
+    _OUTPUT_POWER_PREFIXES = (b"@OUT", b"$OUT")
+    _MATRIX_POWER_COMMANDS = (
+        Commands.POWERON.value.encode("ascii"),
+        Commands.POWEROFF.value.encode("ascii"),
+    )
+
+    def _clear_output_power_cache_for(self, request: bytes) -> None:
+        """Forget the cached output power status if request can change it.
+
+        Otherwise is_output_on() right after output_on() or output_off() could
+        return the state from before the command.
+        """
+        if request.startswith(self._OUTPUT_POWER_PREFIXES) or request in self._MATRIX_POWER_COMMANDS:
+            self._output_power_cache = None
+
+    def _cache_output_power(self, status: dict[int, bool]) -> None:
+        """Remember a fresh output power status for is_output_on().
+
+        An empty status (no reply, e.g. from a powered-off matrix) says
+        nothing about the outputs, so it is not cached.
+        """
+        if status:
+            self._output_power_cache = status
+            self._output_power_cache_time = time.monotonic()
+
+    def _cached_output_power(self) -> dict[int, bool] | None:
+        """Return the cached output power status, or None if missing or stale."""
+        if self._output_power_cache is None:
+            return None
+        if time.monotonic() - self._output_power_cache_time > OUTPUT_POWER_CACHE_TTL:
+            return None
+        return self._output_power_cache
+
     @property
     def input_count(self) -> int:
         """Number of HDMI input ports on the matrix (read-only)."""
@@ -449,8 +484,11 @@ class HDMIMatrix(BaseHDMIMatrix):
         """Check whether a specific output port is powered on.
 
         Caches the full power status for 1 second to avoid spamming the device
-        when called in a loop. Call get_output_power_status_parsed() directly if
-        you always want a fresh value.
+        when called in a loop. Commands that change output power (output_on(),
+        output_off(), all_outputs_on/off(), power_on/off()) clear the cache, and
+        get_output_power_status_parsed() refreshes it. Call
+        get_output_power_status_parsed() directly if you always want a fresh
+        value.
 
         Args:
             output_num: Output port number (1 to output_power_count).
@@ -458,11 +496,11 @@ class HDMIMatrix(BaseHDMIMatrix):
         Returns:
             True if the output is on, False if off or not found.
         """
-        now = time.time()
-        if self._output_power_cache is None or (now - self._output_power_cache_time) > OUTPUT_POWER_CACHE_TTL:
-            self._output_power_cache = self.get_output_power_status_parsed()
-            self._output_power_cache_time = now
-        return self._output_power_cache.get(output_num, False)
+        status = self._cached_output_power()
+        if status is None:
+            status = self.get_output_power_status_parsed()
+            self._cache_output_power(status)
+        return status.get(output_num, False)
 
     def get_input_status_parsed(self) -> dict:
         """Get input connection status as a dict mapping port number to bool."""
@@ -473,8 +511,13 @@ class HDMIMatrix(BaseHDMIMatrix):
         return self.parse_output_status(self.get_output_status())
 
     def get_output_power_status_parsed(self) -> dict:
-        """Get output power state as a dict mapping port number to bool."""
-        return self.parse_output_power_status(self.get_output_power_status())
+        """Get output power state as a dict mapping port number to bool.
+
+        Always queries the device, and refreshes the cache is_output_on() uses.
+        """
+        status = self.parse_output_power_status(self.get_output_power_status())
+        self._cache_output_power(status)
+        return status
 
     def get_video_status_parsed(self) -> dict:
         """Get video status and return parsed routing dictionary."""
@@ -527,6 +570,7 @@ class HDMIMatrix(BaseHDMIMatrix):
         # One command at a time, so threads sharing an instance cannot
         # interleave writes or read each other's replies.
         with self._lock:
+            self._clear_output_power_cache_for(request)
             return self._process_request_locked(request)
 
     def _process_request_locked(self, request: bytes) -> str:
@@ -601,15 +645,15 @@ class HDMIMatrix(BaseHDMIMatrix):
         try:
             response_parts: list[str] = []
             ended_cleanly = False
-            start_time = time.time()
+            start_time = time.monotonic()
             last_data_time = start_time
 
-            while (time.time() - start_time) < timeout:
+            while (time.monotonic() - start_time) < timeout:
                 try:
                     data = connection.recv(SOCKET_RECV_BUFFER)
                 except TimeoutError:
                     # No data available right now
-                    if response_parts and (time.time() - last_data_time) > SOCKET_END_OF_DATA_TIMEOUT:
+                    if response_parts and (time.monotonic() - last_data_time) > SOCKET_END_OF_DATA_TIMEOUT:
                         # We got some data but nothing new for 0.5 seconds
                         ended_cleanly = True
                         break
@@ -626,7 +670,7 @@ class HDMIMatrix(BaseHDMIMatrix):
                         break  # A reply, then the device closed: keep the reply.
                     raise HDMIMatrixConnectionError("Connection closed by the device")
                 response_parts.append(data.decode('ascii', errors='ignore'))
-                last_data_time = time.time()
+                last_data_time = time.monotonic()
                 self.logger.debug(f"Received data chunk: {repr(data)}")
 
             if not ended_cleanly:
@@ -803,8 +847,11 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         """Check whether a specific output port is powered on.
 
         Caches the full power status for 1 second to avoid spamming the device
-        when called in a loop. Call get_output_power_status_parsed() directly if
-        you always want a fresh value.
+        when called in a loop. Commands that change output power (output_on(),
+        output_off(), all_outputs_on/off(), power_on/off()) clear the cache, and
+        get_output_power_status_parsed() refreshes it. Call
+        get_output_power_status_parsed() directly if you always want a fresh
+        value.
 
         Args:
             output_num: Output port number (1 to output_power_count).
@@ -812,11 +859,11 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         Returns:
             True if the output is on, False if off or not found.
         """
-        now = time.time()
-        if self._output_power_cache is None or (now - self._output_power_cache_time) > OUTPUT_POWER_CACHE_TTL:
-            self._output_power_cache = await self.get_output_power_status_parsed()
-            self._output_power_cache_time = now
-        return self._output_power_cache.get(output_num, False)
+        status = self._cached_output_power()
+        if status is None:
+            status = await self.get_output_power_status_parsed()
+            self._cache_output_power(status)
+        return status.get(output_num, False)
 
     async def get_input_status_parsed(self) -> dict:
         """Get input connection status as a dict mapping port number to bool."""
@@ -827,8 +874,13 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         return self.parse_output_status(await self.get_output_status())
 
     async def get_output_power_status_parsed(self) -> dict:
-        """Get output power state as a dict mapping port number to bool."""
-        return self.parse_output_power_status(await self.get_output_power_status())
+        """Get output power state as a dict mapping port number to bool.
+
+        Always queries the device, and refreshes the cache is_output_on() uses.
+        """
+        status = self.parse_output_power_status(await self.get_output_power_status())
+        self._cache_output_power(status)
+        return status
 
     async def get_video_status_parsed(self) -> dict:
         """Get video status and return parsed routing dictionary."""
@@ -882,6 +934,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         # sharing an instance cannot interleave writes, read each other's
         # replies, or close a connection another task just opened.
         async with self._lock:
+            self._clear_output_power_cache_for(request)
             return await self._process_request_locked(request)
 
     async def _process_request_locked(self, request: bytes) -> str:

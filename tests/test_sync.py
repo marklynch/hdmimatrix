@@ -144,7 +144,7 @@ class TestProcessRequest:
         mock_sock.recv.side_effect = make_recv_side_effect([b"OK\r\n"])
 
         with (
-            patch("hdmimatrix.hdmimatrix.time.time") as mock_time,
+            patch("hdmimatrix.hdmimatrix.time.monotonic") as mock_time,
             patch("hdmimatrix.hdmimatrix.time.sleep"),
         ):
             mock_time.side_effect = [0.0, 0.0, 0.05, 0.6, 1.0, 1.5, 2.0, 2.5]
@@ -157,7 +157,7 @@ class TestProcessRequest:
         mock_sock.recv.side_effect = make_recv_side_effect([b"Device OK\r\n"])
 
         with (
-            patch("hdmimatrix.hdmimatrix.time.time") as mock_time,
+            patch("hdmimatrix.hdmimatrix.time.monotonic") as mock_time,
             patch("hdmimatrix.hdmimatrix.time.sleep"),
         ):
             mock_time.side_effect = [0.0, 0.0, 0.05, 0.6, 1.0, 1.5, 2.0, 2.5]
@@ -241,7 +241,7 @@ class TestReadResponse:
         mock_sock.recv.side_effect = make_recv_side_effect([b"Hello World\r\n"])
 
         with (
-            patch("hdmimatrix.hdmimatrix.time.time") as mock_time,
+            patch("hdmimatrix.hdmimatrix.time.monotonic") as mock_time,
             patch("hdmimatrix.hdmimatrix.time.sleep"),
         ):
             mock_time.side_effect = [0.0, 0.0, 0.05, 0.6, 1.0, 1.5, 2.0, 2.5]
@@ -254,7 +254,7 @@ class TestReadResponse:
         mock_sock.recv.side_effect = make_recv_side_effect([b"Part1 ", b"Part2\r\n"])
 
         with (
-            patch("hdmimatrix.hdmimatrix.time.time") as mock_time,
+            patch("hdmimatrix.hdmimatrix.time.monotonic") as mock_time,
             patch("hdmimatrix.hdmimatrix.time.sleep"),
         ):
             # Two successful reads, then timeout triggers end-of-data
@@ -268,7 +268,7 @@ class TestReadResponse:
         mock_sock.recv.side_effect = socket.timeout
 
         with (
-            patch("hdmimatrix.hdmimatrix.time.time") as mock_time,
+            patch("hdmimatrix.hdmimatrix.time.monotonic") as mock_time,
             patch("hdmimatrix.hdmimatrix.time.sleep"),
         ):
             # Jump past the total timeout
@@ -288,7 +288,7 @@ class TestReadResponse:
         mock_sock.recv.side_effect = make_recv_side_effect([b"OK"])
 
         with (
-            patch("hdmimatrix.hdmimatrix.time.time") as mock_time,
+            patch("hdmimatrix.hdmimatrix.time.monotonic") as mock_time,
             patch("hdmimatrix.hdmimatrix.time.sleep"),
         ):
             mock_time.side_effect = [0.0, 0.0, 0.05, 0.6, 1.0, 1.5, 2.0, 2.5]
@@ -304,7 +304,7 @@ class TestReadResponse:
         mock_sock.recv.side_effect = make_recv_side_effect([b"  Device OK  \r\n"])
 
         with (
-            patch("hdmimatrix.hdmimatrix.time.time") as mock_time,
+            patch("hdmimatrix.hdmimatrix.time.monotonic") as mock_time,
             patch("hdmimatrix.hdmimatrix.time.sleep"),
         ):
             mock_time.side_effect = [0.0, 0.0, 0.05, 0.6, 1.0, 1.5, 2.0, 2.5]
@@ -414,7 +414,7 @@ class TestInfoMethods:
     def test_is_output_on_refreshes_after_cache_expires(self, sync_matrix):
         with (
             patch.object(sync_matrix, "get_output_power_status_parsed", return_value={1: True}) as mock_parsed,
-            patch("hdmimatrix.hdmimatrix.time.time", side_effect=[0.0, 2.0]),
+            patch("hdmimatrix.hdmimatrix.time.monotonic", side_effect=[0.0, 2.0, 2.0]),
         ):
             sync_matrix.is_output_on(1)
             sync_matrix.is_output_on(1)

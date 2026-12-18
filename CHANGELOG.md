@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 ### Removed
 ### Fixed
+- `AsyncHDMIMatrix.connect()` now gives up after `SOCKET_TIMEOUT` (5 seconds), like the
+  synchronous client. Connecting to an unreachable host could wait for the operating
+  system's TCP timeout, about 2 minutes on Linux, and the `async with` block waited with it.
 ### Deprecated
 ### Security
 

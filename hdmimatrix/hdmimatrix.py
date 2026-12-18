@@ -15,6 +15,7 @@ __all__ = ["HDMIMatrix", "AsyncHDMIMatrix", "Commands", "HDMIMatrixConnectionErr
 SOCKET_RECV_BUFFER = 2048 # size of socket recieve buffer
 SOCKET_TIMEOUT = 5.0
 SOCKET_END_OF_DATA_TIMEOUT = 0.5 # if no data recieved assume end of message
+SOCKET_READ_TIMEOUT = 2.0 # longest to wait for a whole reply
 SOCKET_RECEIVE_DELAY = 0.05 # delay between recieves
 
 INPUT_COUNT = 4          # number of HDMI input ports
@@ -100,6 +101,11 @@ class BaseHDMIMatrix(ABC):
         self.host = host
         self.port = port
         self.auto_reconnect = auto_reconnect
+        # Set when a read did not end cleanly (no reply before the timeout, or
+        # a reply cut off by it). The rest of that reply may still arrive, and
+        # the protocol has no framing, so it would be read as the next
+        # command's reply. The next request reconnects first to discard it.
+        self._needs_fresh_connection = False
 
         # TODO - make this be configurable based on the matrix type
         # eg 4x4 or 8x8
@@ -348,6 +354,7 @@ class HDMIMatrix(BaseHDMIMatrix):
             self.connection.settimeout(SOCKET_TIMEOUT)
             self.connection.connect((self.host, self.port))
             self.logger.info(f"Connected to {self.host}:{self.port}")
+            self._needs_fresh_connection = False
 
             # Discard any welcome banner; ignore timeout if device sends none.
             try:
@@ -490,6 +497,15 @@ class HDMIMatrix(BaseHDMIMatrix):
         return self.connection
 
     def _process_request(self, request: bytes) -> str:
+        if self._needs_fresh_connection and self.is_connected:
+            if self.auto_reconnect:
+                self.logger.debug("Last reply was incomplete; reconnecting to discard any late data")
+                self.disconnect()
+            else:
+                self.logger.debug(
+                    "Last reply was incomplete, and auto_reconnect is off; "
+                    "late data from it may be read as this command's reply"
+                )
         if not self.is_connected:
             if self.auto_reconnect:
                 self.logger.info("Not connected, attempting auto-reconnect...")
@@ -522,14 +538,14 @@ class HDMIMatrix(BaseHDMIMatrix):
                         ) from retry_error
             raise HDMIMatrixConnectionError(f"Connection lost during request: {e}") from e
 
-    def _read_response(self, timeout: float = 2.0) -> str:
+    def _read_response(self, timeout: float | None = None) -> str:
         """
         Read all available response data from the device - this uses a timeout
         based method as there is no protocol format and output can be multiple
         lines.
 
         Args:
-            timeout: Total timeout in seconds
+            timeout: Total timeout in seconds (default SOCKET_READ_TIMEOUT)
 
         Returns:
             str: Complete response string, or an empty string if the device
@@ -542,11 +558,14 @@ class HDMIMatrix(BaseHDMIMatrix):
                 come back as an empty string, which callers could not tell
                 apart from a device that gave no answer.
         """
+        if timeout is None:
+            timeout = SOCKET_READ_TIMEOUT
         connection = self._require_connection()
         original_timeout = connection.gettimeout()
         connection.settimeout(0.1)  # Short timeout for individual reads
         try:
             response_parts: list[str] = []
+            ended_cleanly = False
             start_time = time.time()
             last_data_time = start_time
 
@@ -557,6 +576,7 @@ class HDMIMatrix(BaseHDMIMatrix):
                     # No data available right now
                     if response_parts and (time.time() - last_data_time) > SOCKET_END_OF_DATA_TIMEOUT:
                         # We got some data but nothing new for 0.5 seconds
+                        ended_cleanly = True
                         break
                     time.sleep(SOCKET_RECEIVE_DELAY)  # Small delay before next attempt
                     continue
@@ -567,12 +587,16 @@ class HDMIMatrix(BaseHDMIMatrix):
                     # recv() returns no bytes only once the device has closed
                     # the connection (no data yet raises TimeoutError).
                     if response_parts:
+                        ended_cleanly = True
                         break  # A reply, then the device closed: keep the reply.
                     raise HDMIMatrixConnectionError("Connection closed by the device")
                 response_parts.append(data.decode('ascii', errors='ignore'))
                 last_data_time = time.time()
                 self.logger.debug(f"Received data chunk: {repr(data)}")
 
+            if not ended_cleanly:
+                # Timed out: the reply, or the rest of it, may still arrive.
+                self._needs_fresh_connection = True
             complete_response = ''.join(response_parts).strip()
             if complete_response:
                 self.logger.debug(f"Complete response: {repr(complete_response)}")
@@ -644,6 +668,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         try:
             self._connection_lock = asyncio.Lock()
             self.logger.info(f"Async connected to {self.host}:{self.port}")
+            self._needs_fresh_connection = False
 
             # Read any welcome data to clear the buffer
             try:
@@ -796,6 +821,15 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         return self.writer
 
     async def _process_request(self, request: bytes) -> str:
+        if self._needs_fresh_connection and self.is_connected:
+            if self.auto_reconnect:
+                self.logger.debug("Last reply was incomplete; reconnecting to discard any late data")
+                await self.disconnect()
+            else:
+                self.logger.debug(
+                    "Last reply was incomplete, and auto_reconnect is off; "
+                    "late data from it may be read as this command's reply"
+                )
         if not self.is_connected:
             if self.auto_reconnect:
                 self.logger.info("Not connected, attempting auto-reconnect...")
@@ -838,12 +872,12 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
                     f"Connection lost during request: {e}"
                 ) from e
 
-    async def _read_response(self, timeout: float = 2.0) -> str:
+    async def _read_response(self, timeout: float | None = None) -> str:
         """
         Read all available response data from the device asynchronously
 
         Args:
-            timeout: Total timeout in seconds
+            timeout: Total timeout in seconds (default SOCKET_READ_TIMEOUT)
 
         Returns:
             str: Complete response string, or an empty string if the device
@@ -859,8 +893,11 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         if self.reader is None:
             raise HDMIMatrixConnectionError("Not connected. Call connect() first.")
         reader = self.reader
+        if timeout is None:
+            timeout = SOCKET_READ_TIMEOUT
 
         response_parts: list[str] = []
+        ended_cleanly = False
         loop = asyncio.get_running_loop()
         start_time = loop.time()
         last_data_time = start_time
@@ -876,6 +913,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
                 # No data available right now
                 if response_parts and (loop.time() - last_data_time) > SOCKET_END_OF_DATA_TIMEOUT:
                     # We got some data but nothing new for 0.5 seconds
+                    ended_cleanly = True
                     break
                 await asyncio.sleep(SOCKET_RECEIVE_DELAY)  # Small delay before next attempt
                 continue
@@ -886,12 +924,16 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
                 # read() returns no bytes only once the device has closed the
                 # connection (no data yet times out instead).
                 if response_parts:
+                    ended_cleanly = True
                     break  # A reply, then the device closed: keep the reply.
                 raise HDMIMatrixConnectionError("Connection closed by the device")
             response_parts.append(data.decode('ascii', errors='ignore'))
             last_data_time = loop.time()
             self.logger.debug(f"Received data chunk: {repr(data)}")
 
+        if not ended_cleanly:
+            # Timed out: the reply, or the rest of it, may still arrive.
+            self._needs_fresh_connection = True
         complete_response = ''.join(response_parts).strip()
         if complete_response:
             self.logger.debug(f"Complete response: {repr(complete_response)}")

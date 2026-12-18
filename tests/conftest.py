@@ -2,6 +2,10 @@
 
 import asyncio
 import socket
+import struct
+import threading
+import time
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -162,3 +166,95 @@ async def connected_async_matrix():
     matrix.writer = None
     matrix.reader = None
     matrix._connection_lock = None
+
+
+# --- Real TCP server for connection-level tests ---
+
+DEVICE_NAME = "TMX44PRO AVK"
+DEVICE_TYPE = "HDBaseT Matrix"
+
+
+class ScriptedServer:
+    """A local TCP server that handles each connection as scripted.
+
+    ``script`` gives one behaviour per connection, in order; the last one
+    repeats. For each command on a connection:
+      - "answer": reply at once, like a powered-on matrix
+      - "close": close the connection without replying
+      - "reset": reset the connection (TCP RST) without replying
+      - "late": reply after ``delay`` seconds
+      - "slow": send the reply one character every ``chunk_interval``
+        seconds, three times over, so it outlasts a short read timeout
+
+    It answers "/*Type." with DEVICE_TYPE and anything else with DEVICE_NAME.
+    """
+
+    def __init__(
+        self, script: list[str], delay: float = 0.8, chunk_interval: float = 0.05
+    ) -> None:
+        self.script = script
+        self.delay = delay
+        self.chunk_interval = chunk_interval
+        self.connections = 0
+        self.commands: list[str] = []
+        self._sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self._sock.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self._sock.accept()
+            except OSError:
+                return  # Server closed
+            behaviour = self.script[min(self.connections, len(self.script) - 1)]
+            self.connections += 1
+            threading.Thread(
+                target=self._handle, args=(conn, behaviour), daemon=True
+            ).start()
+
+    def _handle(self, conn: socket.socket, behaviour: str) -> None:
+        with conn:
+            try:
+                # A banner lets connect() return at once instead of waiting for one.
+                conn.sendall(b"Welcome\r\n")
+                buf = b""
+                while data := conn.recv(256):
+                    buf += data
+                    while b"." in buf:
+                        cmd, buf = buf.split(b".", 1)
+                        self.commands.append(cmd.decode())
+                        reply = DEVICE_TYPE if cmd == b"/*Type" else DEVICE_NAME
+                        if behaviour == "close":
+                            return
+                        if behaviour == "reset":
+                            # SO_LINGER with a zero timeout makes close() send RST.
+                            conn.setsockopt(
+                                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                            )
+                            return
+                        if behaviour == "late":
+                            time.sleep(self.delay)
+                        if behaviour == "slow":
+                            for char in reply * 3:
+                                conn.sendall(char.encode())
+                                time.sleep(self.chunk_interval)
+                            conn.sendall(b"\r\n")
+                        else:
+                            conn.sendall(f"{reply}\r\n".encode())
+            except OSError:
+                pass  # The client went away mid-reply
+
+    def close(self) -> None:
+        self._sock.close()
+
+
+@pytest.fixture
+def server(request: pytest.FixtureRequest) -> Iterator[ScriptedServer]:
+    """A ScriptedServer. Parametrize indirectly with its script, or with a
+    dict of ScriptedServer arguments."""
+    param = request.param
+    srv = ScriptedServer(**param) if isinstance(param, dict) else ScriptedServer(param)
+    yield srv
+    srv.close()

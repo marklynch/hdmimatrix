@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of only "Failed to connect".
 ### Removed
 ### Fixed
+- One instance can now be shared between asyncio tasks (or, for `HDMIMatrix`, threads):
+  - Overlapping `with` / `async with` blocks share one connection, which closes when
+    the last block exits. A second block used to replace the first block's
+    connection, so the first could read the wrong reply or nothing.
+  - Commands run one at a time, under a lock that lasts as long as the instance. The
+    async lock used to be recreated on every connect, so it protected nothing across
+    a reconnect, and two commands could both reconnect at once.
+  - `connect()` closes any existing connection first, instead of abandoning it to the
+    garbage collector. The async `connect()` also no longer leaves a connection open
+    when it fails while reading the welcome banner.
 - A reply that arrived after the read timeout, or was cut off by it, was read as the
   next command's reply (e.g. `get_device_type()` returning the device name). After a
   read that times out, the next command now reconnects first, which discards anything

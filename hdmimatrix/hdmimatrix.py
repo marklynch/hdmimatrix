@@ -3,6 +3,7 @@ import contextlib
 import logging
 import re
 import socket
+import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
@@ -350,6 +351,11 @@ class HDMIMatrix(BaseHDMIMatrix):
                   auto_reconnect: bool = True):
         super().__init__(host, port, logger, auto_reconnect)
         self.connection: socket.socket | None = None
+        # Serialises commands and context-manager entry/exit across threads.
+        # Re-entrant, because those call connect() and disconnect().
+        self._lock = threading.RLock()
+        # Open "with" blocks; the connection closes when the last one exits.
+        self._context_depth = 0
 
     @property
     def is_connected(self) -> bool:
@@ -358,7 +364,15 @@ class HDMIMatrix(BaseHDMIMatrix):
 
     # Connection methods
     def connect(self) -> bool:
-        """Establish TCP/IP connection to the matrix switch"""
+        """Establish TCP/IP connection to the matrix switch.
+
+        Closes any existing connection first, so calling it twice does not
+        leak a socket.
+
+        Not coordinated with commands running in other threads: to share an
+        instance, use "with" blocks instead, which share one connection.
+        """
+        self.disconnect()
         try:
             self.connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.connection.settimeout(SOCKET_TIMEOUT)
@@ -382,7 +396,11 @@ class HDMIMatrix(BaseHDMIMatrix):
             return self._connect_failed(str(e) or type(e).__name__)
 
     def disconnect(self) -> None:
-        """Close the connection"""
+        """Close the connection.
+
+        Not coordinated with commands running in other threads: to share an
+        instance, use "with" blocks instead, which share one connection.
+        """
         if self.connection:
             self.connection.close()
             self.connection = None
@@ -506,6 +524,12 @@ class HDMIMatrix(BaseHDMIMatrix):
         return self.connection
 
     def _process_request(self, request: bytes) -> str:
+        # One command at a time, so threads sharing an instance cannot
+        # interleave writes or read each other's replies.
+        with self._lock:
+            return self._process_request_locked(request)
+
+    def _process_request_locked(self, request: bytes) -> str:
         if self._needs_fresh_connection and self.is_connected:
             if self.auto_reconnect:
                 self.logger.debug("Last reply was incomplete; reconnecting to discard any late data")
@@ -622,11 +646,18 @@ class HDMIMatrix(BaseHDMIMatrix):
 
     # Context manager support
     def __enter__(self) -> "HDMIMatrix":
-        """Synchronous context manager entry"""
-        if not self.connect():
-            raise HDMIMatrixConnectionError(
-                self._failed_to_connect_message(f"Failed to connect to {self.host}:{self.port}")
-            )
+        """Synchronous context manager entry.
+
+        Connects unless already connected. Overlapping "with" blocks (e.g. in
+        different threads) share the connection, which closes when the last
+        block exits.
+        """
+        with self._lock:
+            if not self.is_connected and not self.connect():
+                raise HDMIMatrixConnectionError(
+                    self._failed_to_connect_message(f"Failed to connect to {self.host}:{self.port}")
+                )
+            self._context_depth += 1
         return self
 
     def __exit__(
@@ -636,7 +667,10 @@ class HDMIMatrix(BaseHDMIMatrix):
         exc_tb: TracebackType | None,
     ) -> None:
         """Synchronous context manager exit"""
-        self.disconnect()
+        with self._lock:
+            self._context_depth = max(0, self._context_depth - 1)
+            if self._context_depth == 0:
+                self.disconnect()
 
 
 class AsyncHDMIMatrix(BaseHDMIMatrix):
@@ -648,7 +682,11 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         super().__init__(host, port, logger, auto_reconnect)
         self.reader: asyncio.StreamReader | None = None
         self.writer: asyncio.StreamWriter | None = None
-        self._connection_lock: asyncio.Lock | None = None
+        # Serialises commands and context-manager entry/exit. Created once, so
+        # it keeps working across reconnects (it used to be recreated on each).
+        self._lock = asyncio.Lock()
+        # Open "async with" blocks; the connection closes when the last exits.
+        self._context_depth = 0
 
     @property
     def is_connected(self) -> bool:
@@ -662,7 +700,14 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         Gives up after SOCKET_TIMEOUT seconds, like the synchronous client.
         Without a limit, connecting to an unreachable host can wait for the
         operating system's TCP timeout, which is about 2 minutes on Linux.
+
+        Closes any existing connection first, so calling it twice does not
+        leak one.
+
+        Not coordinated with commands running in other tasks: to share an
+        instance, use "async with" blocks instead, which share one connection.
         """
+        await self.disconnect()
         try:
             self.reader, self.writer = await asyncio.wait_for(
                 asyncio.open_connection(self.host, self.port),
@@ -674,7 +719,6 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
             return self._connect_failed(str(e) or type(e).__name__)
 
         try:
-            self._connection_lock = asyncio.Lock()
             self.logger.debug(f"Async connected to {self.host}:{self.port}")
             self._needs_fresh_connection = False
 
@@ -692,16 +736,22 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
             return True
 
         except Exception as e:
+            # Connected, but failed while reading the banner: don't leave the
+            # connection open behind a False result.
+            await self.disconnect()
             return self._connect_failed(str(e) or type(e).__name__)
 
     async def disconnect(self) -> None:
-        """Close the async connection"""
+        """Close the async connection.
+
+        Not coordinated with commands running in other tasks: to share an
+        instance, use "async with" blocks instead, which share one connection.
+        """
         if self.writer:
             writer = self.writer
             # Clear the state first, so it is cleared even if closing fails.
             self.writer = None
             self.reader = None
-            self._connection_lock = None
             writer.close()
             try:
                 await writer.wait_closed()
@@ -828,6 +878,13 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         return self.writer
 
     async def _process_request(self, request: bytes) -> str:
+        # One command at a time, including any reconnect it needs, so tasks
+        # sharing an instance cannot interleave writes, read each other's
+        # replies, or close a connection another task just opened.
+        async with self._lock:
+            return await self._process_request_locked(request)
+
+    async def _process_request_locked(self, request: bytes) -> str:
         if self._needs_fresh_connection and self.is_connected:
             if self.auto_reconnect:
                 self.logger.debug("Last reply was incomplete; reconnecting to discard any late data")
@@ -847,39 +904,35 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
             else:
                 raise HDMIMatrixConnectionError("Not connected. Call connect() first.")
 
-        if not self._connection_lock:
-            raise HDMIMatrixConnectionError("Not connected. Call connect() first.")
-
-        async with self._connection_lock:
-            try:
-                writer = self._require_writer()
-                writer.write(request)
-                await writer.drain()
-                self.logger.debug(f'Send Command: {request!r}')
-                return await self._read_response()
-            except (OSError, asyncio.TimeoutError) as e:
-                # Includes a connection the device closed while we waited for
-                # the reply: _read_response raises HDMIMatrixConnectionError.
-                self.logger.warning(f"Connection error during request: {e}")
-                await self.disconnect()
-                if self.auto_reconnect:
-                    self.logger.debug("Attempting auto-reconnect...")
-                    if await self.connect():
-                        self.logger.debug("Reconnected, retrying request...")
-                        try:
-                            writer = self._require_writer()
-                            writer.write(request)
-                            await writer.drain()
-                            self.logger.debug(f'Send Command (retry): {request!r}')
-                            return await self._read_response()
-                        except (OSError, asyncio.TimeoutError) as retry_error:
-                            await self.disconnect()
-                            raise HDMIMatrixConnectionError(
-                                f"Connection lost during request: {retry_error}"
-                            ) from retry_error
-                raise HDMIMatrixConnectionError(
-                    f"Connection lost during request: {e}"
-                ) from e
+        try:
+            writer = self._require_writer()
+            writer.write(request)
+            await writer.drain()
+            self.logger.debug(f'Send Command: {request!r}')
+            return await self._read_response()
+        except (OSError, asyncio.TimeoutError) as e:
+            # Includes a connection the device closed while we waited for
+            # the reply: _read_response raises HDMIMatrixConnectionError.
+            self.logger.warning(f"Connection error during request: {e}")
+            await self.disconnect()
+            if self.auto_reconnect:
+                self.logger.debug("Attempting auto-reconnect...")
+                if await self.connect():
+                    self.logger.debug("Reconnected, retrying request...")
+                    try:
+                        writer = self._require_writer()
+                        writer.write(request)
+                        await writer.drain()
+                        self.logger.debug(f'Send Command (retry): {request!r}')
+                        return await self._read_response()
+                    except (OSError, asyncio.TimeoutError) as retry_error:
+                        await self.disconnect()
+                        raise HDMIMatrixConnectionError(
+                            f"Connection lost during request: {retry_error}"
+                        ) from retry_error
+            raise HDMIMatrixConnectionError(
+                f"Connection lost during request: {e}"
+            ) from e
 
     async def _read_response(self, timeout: float | None = None) -> str:
         """
@@ -952,11 +1005,18 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
 
     # Async context manager support
     async def __aenter__(self) -> "AsyncHDMIMatrix":
-        """Async context manager entry"""
-        if not await self.connect():
-            raise HDMIMatrixConnectionError(
-                self._failed_to_connect_message(f"Failed to connect to {self.host}:{self.port}")
-            )
+        """Async context manager entry.
+
+        Connects unless already connected. Overlapping "async with" blocks
+        (e.g. in different tasks) share the connection, which closes when the
+        last block exits.
+        """
+        async with self._lock:
+            if not self.is_connected and not await self.connect():
+                raise HDMIMatrixConnectionError(
+                    self._failed_to_connect_message(f"Failed to connect to {self.host}:{self.port}")
+                )
+            self._context_depth += 1
         return self
 
     async def __aexit__(
@@ -966,4 +1026,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         exc_tb: TracebackType | None,
     ) -> None:
         """Async context manager exit"""
-        await self.disconnect()
+        async with self._lock:
+            self._context_depth = max(0, self._context_depth - 1)
+            if self._context_depth == 0:
+                await self.disconnect()

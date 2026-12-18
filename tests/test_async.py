@@ -63,12 +63,11 @@ class TestAsyncConnection:
         assert matrix.is_connected
         assert matrix.reader is mock_reader
         assert matrix.writer is mock_writer
-        assert isinstance(matrix._connection_lock, asyncio.Lock)
+        assert isinstance(matrix._lock, asyncio.Lock)
 
         # Cleanup
         matrix.writer = None
         matrix.reader = None
-        matrix._connection_lock = None
 
     async def test_connect_failure(self):
         matrix = AsyncHDMIMatrix(TEST_HOST, TEST_PORT)
@@ -149,7 +148,6 @@ class TestAsyncConnection:
         # Cleanup
         matrix.writer = None
         matrix.reader = None
-        matrix._connection_lock = None
 
     async def test_disconnect_when_connected(self):
         matrix = AsyncHDMIMatrix(TEST_HOST, TEST_PORT)
@@ -173,7 +171,9 @@ class TestAsyncConnection:
         mock_writer.wait_closed.assert_awaited_once()
         assert matrix.writer is None
         assert matrix.reader is None
-        assert matrix._connection_lock is None
+        # The lock outlives the connection, so it still serialises commands
+        # across a reconnect.
+        assert isinstance(matrix._lock, asyncio.Lock)
 
     async def test_disconnect_when_not_connected(self, async_matrix):
         await async_matrix.disconnect()  # should not raise
@@ -292,7 +292,6 @@ class TestAsyncProcessRequest:
         async def fake_connect():
             matrix.writer = mock_writer
             matrix.reader = MagicMock()
-            matrix._connection_lock = asyncio.Lock()
             return True
 
         with (
@@ -308,7 +307,6 @@ class TestAsyncProcessRequest:
         # Cleanup
         matrix.writer = None
         matrix.reader = None
-        matrix._connection_lock = None
 
     async def test_auto_reconnect_fails_raises_error(self):
         matrix = AsyncHDMIMatrix(TEST_HOST, TEST_PORT, auto_reconnect=True)
@@ -326,7 +324,6 @@ class TestAsyncProcessRequest:
         async def fake_connect():
             matrix.writer = mock_writer
             matrix.reader = mock_reader
-            matrix._connection_lock = asyncio.Lock()
             return True
 
         with (
@@ -358,7 +355,6 @@ class TestAsyncProcessRequest:
         mock_writer.is_closing = MagicMock(return_value=False)
         matrix.writer = mock_writer
         matrix.reader = MagicMock()
-        matrix._connection_lock = asyncio.Lock()
 
         with pytest.raises(RuntimeError, match="Connection lost"):
             await matrix._process_request(b"STA.")
@@ -366,7 +362,6 @@ class TestAsyncProcessRequest:
         # Cleanup
         matrix.writer = None
         matrix.reader = None
-        matrix._connection_lock = None
 
 
 # --- _read_response ---

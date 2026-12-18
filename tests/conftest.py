@@ -165,7 +165,6 @@ async def connected_async_matrix():
     # Teardown - clear references without calling real close
     matrix.writer = None
     matrix.reader = None
-    matrix._connection_lock = None
 
 
 # --- Real TCP server for connection-level tests ---
@@ -196,7 +195,9 @@ class ScriptedServer:
         self.delay = delay
         self.chunk_interval = chunk_interval
         self.connections = 0
+        self.open_connections = 0  # Connections the client has not closed yet
         self.commands: list[str] = []
+        self._count_lock = threading.Lock()
         self._sock = socket.create_server(("127.0.0.1", 0))
         self.port = self._sock.getsockname()[1]
         self._thread = threading.Thread(target=self._serve, daemon=True)
@@ -209,7 +210,9 @@ class ScriptedServer:
             except OSError:
                 return  # Server closed
             behaviour = self.script[min(self.connections, len(self.script) - 1)]
-            self.connections += 1
+            with self._count_lock:
+                self.connections += 1
+                self.open_connections += 1
             threading.Thread(
                 target=self._handle, args=(conn, behaviour), daemon=True
             ).start()
@@ -245,6 +248,16 @@ class ScriptedServer:
                             conn.sendall(f"{reply}\r\n".encode())
             except OSError:
                 pass  # The client went away mid-reply
+            finally:
+                with self._count_lock:
+                    self.open_connections -= 1
+
+    def wait_for_open_connections(self, count: int, timeout: float = 2.0) -> int:
+        """Wait until ``count`` connections are open, and return how many are."""
+        deadline = time.monotonic() + timeout
+        while self.open_connections != count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.open_connections
 
     def close(self) -> None:
         self._sock.close()

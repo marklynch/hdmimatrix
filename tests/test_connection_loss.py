@@ -6,6 +6,9 @@ must not look the same: it raises HDMIMatrixConnectionError, after one retry
 on a fresh connection.
 """
 
+import logging
+import socket
+
 import pytest
 
 from hdmimatrix import AsyncHDMIMatrix, HDMIMatrix, HDMIMatrixConnectionError
@@ -58,3 +61,45 @@ def test_sync_raises_when_the_retry_fails_too(server: ScriptedServer) -> None:
             matrix.get_device_name()
         assert not matrix.is_connected
     assert server.connections == 2
+
+
+def _closed_port() -> int:
+    """Return a local port nothing listens on, so connecting is refused."""
+    with socket.create_server(("127.0.0.1", 0)) as sock:
+        return int(sock.getsockname()[1])
+
+
+async def test_async_connect_failure_reason_is_in_the_error(caplog: pytest.LogCaptureFixture) -> None:
+    """The reason reaches the caller in the exception, not as an ERROR log."""
+    port = _closed_port()
+    with (
+        caplog.at_level(logging.DEBUG, logger="hdmimatrix"),
+        pytest.raises(HDMIMatrixConnectionError, match=f"Failed to connect to 127.0.0.1:{port}: .+"),
+    ):
+        async with AsyncHDMIMatrix("127.0.0.1", port):
+            pass
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("failed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("server", [["answer"]], indirect=True)
+async def test_async_routine_use_logs_only_at_debug(
+    server: ScriptedServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Connecting and sending commands, as on every poll, logs below INFO."""
+    with caplog.at_level(logging.DEBUG, logger="hdmimatrix"):
+        async with AsyncHDMIMatrix("127.0.0.1", server.port) as matrix:
+            await matrix.get_device_name()
+    assert caplog.records
+    assert all(r.levelno == logging.DEBUG for r in caplog.records)
+
+
+def test_sync_connect_failure_reason_is_in_the_error(caplog: pytest.LogCaptureFixture) -> None:
+    port = _closed_port()
+    with (
+        caplog.at_level(logging.DEBUG, logger="hdmimatrix"),
+        pytest.raises(HDMIMatrixConnectionError, match=f"Failed to connect to 127.0.0.1:{port}: .+"),
+        HDMIMatrix("127.0.0.1", port),
+    ):
+        pass
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

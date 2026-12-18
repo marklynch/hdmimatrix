@@ -48,14 +48,21 @@ class TestInit:
         assert isinstance(matrix.logger, logging.Logger)
         assert "HDMIMatrix" in matrix.logger.name
 
-    def test_auto_logger_has_stream_handler(self):
+    def test_auto_logger_is_under_the_package_logger(self):
+        """Applications configure it through logging.getLogger("hdmimatrix")."""
         matrix = HDMIMatrix(TEST_HOST, TEST_PORT)
-        handler_types = [type(h) for h in matrix.logger.handlers]
-        assert logging.StreamHandler in handler_types
+        assert matrix.logger.name.startswith("hdmimatrix.")
 
-    def test_auto_logger_level_is_info(self):
+    def test_auto_logger_is_not_configured(self):
+        """The library leaves handlers and levels to the application."""
         matrix = HDMIMatrix(TEST_HOST, TEST_PORT)
-        assert matrix.logger.level == logging.INFO
+        assert matrix.logger.handlers == []
+        assert matrix.logger.level == logging.NOTSET
+        assert matrix.logger.propagate
+
+    def test_package_logger_has_only_a_null_handler(self):
+        handlers = logging.getLogger("hdmimatrix").handlers
+        assert [type(h) for h in handlers] == [logging.NullHandler]
 
     def test_custom_logger_used(self):
         custom_logger = logging.getLogger("test.custom")

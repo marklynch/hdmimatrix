@@ -8,6 +8,7 @@ import pytest
 from hdmimatrix.hdmimatrix import (
     SOCKET_RECV_BUFFER,
     SOCKET_TIMEOUT,
+    SOCKET_WELCOME_TIMEOUT,
     HDMIMatrix,
     HDMIMatrixConnectionError,
 )
@@ -29,7 +30,10 @@ class TestConnection:
         assert result is True
         assert matrix.is_connected
         mock_sock.connect.assert_called_once_with((TEST_HOST, TEST_PORT))
-        mock_sock.settimeout.assert_called_with(SOCKET_TIMEOUT)
+        # The banner read waits only SOCKET_WELCOME_TIMEOUT, then the
+        # connect timeout is restored.
+        timeouts = [c.args[0] for c in mock_sock.settimeout.call_args_list]
+        assert timeouts == [SOCKET_TIMEOUT, SOCKET_WELCOME_TIMEOUT, SOCKET_TIMEOUT]
         mock_sock.recv.assert_called_once_with(SOCKET_RECV_BUFFER)
         matrix.disconnect()
 

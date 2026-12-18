@@ -575,7 +575,7 @@ class TestAsyncInfoMethods:
             patch.object(
                 async_matrix, "get_output_power_status_parsed", new_callable=AsyncMock, return_value={1: True}
             ) as mock_parsed,
-            patch("hdmimatrix.hdmimatrix.time.time", side_effect=[0.0, 2.0]),
+            patch("hdmimatrix.hdmimatrix.time.monotonic", side_effect=[0.0, 2.0, 2.0]),
         ):
             await async_matrix.is_output_on(1)
             await async_matrix.is_output_on(1)

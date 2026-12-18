@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of only "Failed to connect".
 ### Removed
 ### Fixed
+- `is_output_on()` could return an output's state from before a command that changed
+  it: `output_on()`, `output_off()`, `all_outputs_on()`/`all_outputs_off()` and
+  `power_on()`/`power_off()` didn't clear its 1-second cache, so switching an output
+  off and on again within a second reported it as still off. Those commands now clear
+  the cache, and `get_output_power_status_parsed()` refreshes it. An empty reply (from
+  a powered-off matrix) is no longer cached.
+- The output power cache, and the synchronous client's read timing, now use a
+  monotonic clock (`time.monotonic()`), so a change to the system clock (e.g. an NTP
+  correction) can't stretch or cut short the cache or a read.
 - One instance can now be shared between asyncio tasks (or, for `HDMIMatrix`, threads):
   - Overlapping `with` / `async with` blocks share one connection, which closes when
     the last block exits. A second block used to replace the first block's

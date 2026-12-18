@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SOCKET_READ_TIMEOUT` (2 seconds): the longest to wait for a whole reply. It was
   hard-coded.
 ### Changed
+- The library no longer configures logging. It used to set its logger to `INFO` and
+  attach its own console handler, so every connect and disconnect was printed, and
+  in applications such as Home Assistant some lines appeared twice. It now adds only
+  a `NullHandler`, as libraries should: nothing is printed unless the application
+  sets up logging (e.g. `logging.basicConfig()`, or
+  `logging.getLogger("hdmimatrix").setLevel(logging.DEBUG)`).
+- Routine activity (connecting, disconnecting, reconnecting, each command) now logs
+  at `DEBUG` instead of `INFO`. A failed connection logs at `DEBUG` instead of
+  `ERROR`, because the caller already gets it as an error: an offline device no
+  longer logs an error on every attempt. A dropped connection that a retry
+  recovers from still logs a warning.
+- The `HDMIMatrixConnectionError` raised when connecting fails now says why, e.g.
+  "Failed to connect to 192.168.0.178:4001: [Errno 61] Connection refused", instead
+  of only "Failed to connect".
 ### Removed
 ### Fixed
 - A reply that arrived after the read timeout, or was cut off by it, was read as the

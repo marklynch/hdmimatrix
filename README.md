@@ -15,7 +15,7 @@ Inspired by [pyblackbird](https://github.com/koolsb/pyblackbird/).
 - **Routing control**: Route HDMI inputs to outputs programmatically
 - **Video status parsing**: Parse and display current input/output routing
 - **Context manager support**: Use with `with` or `async with` for auto-connect/disconnect
-- **Logging**: Built-in debug/info/error logging
+- **Logging**: Standard `logging` under the `hdmimatrix` logger; silent unless your application enables it (see [Logging](#logging))
 
 ## Installation
 
@@ -96,6 +96,21 @@ Working torwards making it easy to run this efficiently for example by making it
 - Turning off HDBT power saves approx 34w with 4 channels plugged in.
 - So with all channels turned off and hdbt - it runs at ~19w 
 - Turning power off has a residual power usage of ~4w
+
+## Logging
+
+The library logs through Python's standard `logging` module, under the `hdmimatrix` logger, and prints nothing unless your application sets up logging. Routine activity (connecting, each command and reply) is logged at `DEBUG`; a dropped connection that was recovered by a retry is logged as a warning. Failures are raised as `HDMIMatrixConnectionError`, with the reason in the message.
+
+To see what the library is doing:
+
+```python
+import logging
+
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("hdmimatrix").setLevel(logging.DEBUG)
+```
+
+You can also pass your own logger: `HDMIMatrix(host, logger=my_logger)`.
 
 ## API Overview
 

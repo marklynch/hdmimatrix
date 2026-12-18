@@ -620,11 +620,28 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
 
     # Connection methods
     async def connect(self) -> bool:
-        """Establish async TCP/IP connection to the matrix switch"""
+        """Establish async TCP/IP connection to the matrix switch.
+
+        Gives up after SOCKET_TIMEOUT seconds, like the synchronous client.
+        Without a limit, connecting to an unreachable host can wait for the
+        operating system's TCP timeout, which is about 2 minutes on Linux.
+        """
         try:
-            self.reader, self.writer = await asyncio.open_connection(
-                self.host, self.port
+            self.reader, self.writer = await asyncio.wait_for(
+                asyncio.open_connection(self.host, self.port),
+                timeout=SOCKET_TIMEOUT,
             )
+        except asyncio.TimeoutError:
+            self.logger.error(
+                f"Async connection to {self.host}:{self.port} timed out "
+                f"after {SOCKET_TIMEOUT} seconds"
+            )
+            return False
+        except Exception as e:
+            self.logger.error(f"Async connection failed: {e}")
+            return False
+
+        try:
             self._connection_lock = asyncio.Lock()
             self.logger.info(f"Async connected to {self.host}:{self.port}")
 

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from hdmimatrix.hdmimatrix import AsyncHDMIMatrix, HDMIMatrixConnectionError
+from hdmimatrix.hdmimatrix import SOCKET_TIMEOUT, AsyncHDMIMatrix, HDMIMatrixConnectionError
 
 from .conftest import TEST_HOST, TEST_PORT, WELCOME_DATA
 
@@ -83,6 +83,37 @@ class TestAsyncConnection:
         assert result is False
         assert not matrix.is_connected
 
+    async def test_connect_times_out(self):
+        """An unreachable host gives up after SOCKET_TIMEOUT, not the OS TCP timeout."""
+        matrix = AsyncHDMIMatrix(TEST_HOST, TEST_PORT)
+
+        async def never_connects(host, port):
+            await asyncio.Event().wait()  # Like a host that never answers
+
+        with (
+            patch("hdmimatrix.hdmimatrix.asyncio.open_connection", side_effect=never_connects),
+            patch("hdmimatrix.hdmimatrix.SOCKET_TIMEOUT", 0.05),
+        ):
+            result = await asyncio.wait_for(matrix.connect(), timeout=2)
+
+        assert result is False
+        assert not matrix.is_connected
+
+    async def test_context_manager_raises_on_connect_timeout(self):
+        """The context manager raises, so callers see the failure."""
+        matrix = AsyncHDMIMatrix(TEST_HOST, TEST_PORT)
+
+        async def never_connects(host, port):
+            await asyncio.Event().wait()
+
+        with (
+            patch("hdmimatrix.hdmimatrix.asyncio.open_connection", side_effect=never_connects),
+            patch("hdmimatrix.hdmimatrix.SOCKET_TIMEOUT", 0.05),
+            pytest.raises(HDMIMatrixConnectionError, match="Failed to connect"),
+        ):
+            # The outer limit makes a missing connect timeout fail, not hang.
+            await asyncio.wait_for(matrix.__aenter__(), timeout=2)
+
     async def test_connect_welcome_data_timeout(self):
         """Welcome data timeout is caught and connect still succeeds."""
         matrix = AsyncHDMIMatrix(TEST_HOST, TEST_PORT)
@@ -93,7 +124,12 @@ class TestAsyncConnection:
         mock_writer = MagicMock()
         mock_writer.is_closing = MagicMock(return_value=False)
 
+        real_wait_for = asyncio.wait_for
+
         async def fake_wait_for(coro, *, timeout=None):
+            # Let the connection through; time out only the welcome read.
+            if timeout == SOCKET_TIMEOUT:
+                return await real_wait_for(coro, timeout=timeout)
             if asyncio.iscoroutine(coro):
                 coro.close()
             raise asyncio.TimeoutError()

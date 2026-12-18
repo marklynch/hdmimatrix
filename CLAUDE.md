@@ -54,6 +54,8 @@ The `_SIMPLE_COMMANDS` dict in `BaseHDMIMatrix` maps method names to `(docstring
 
 The device speaks a simple ASCII line protocol over TCP (default port 4001). Commands end with `.` (e.g. `STA_VIDEO.`, `OUT01:02.`). Responses are multi-line with no framing delimiter, so `_read_response` collects chunks until a 0.5 s idle gap (`SOCKET_END_OF_DATA_TIMEOUT`) or the 2 s total timeout.
 
+A powered-off matrix answers most commands with silence, so `_read_response` returns `""` only for "nothing arrived before the timeout". A connection the device closed or a failed read raises `HDMIMatrixConnectionError` (a `ConnectionError` and a `RuntimeError`); `_process_request` catches it as an `OSError`, reconnects and retries the request once. `tests/test_connection_loss.py` checks this against a real local TCP server.
+
 ### Tests
 
 Tests are fully mock-based (no real device needed). `tests/conftest.py` provides shared fixtures:

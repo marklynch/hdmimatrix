@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from hdmimatrix.hdmimatrix import AsyncHDMIMatrix
+from hdmimatrix.hdmimatrix import AsyncHDMIMatrix, HDMIMatrixConnectionError
 
 from .conftest import TEST_HOST, TEST_PORT, WELCOME_DATA
 
@@ -388,10 +388,21 @@ class TestAsyncReadResponse:
 
         assert result == ""
 
-    async def test_not_connected_returns_empty(self, async_matrix):
+    async def test_not_connected_raises(self, async_matrix):
         async_matrix.reader = None
-        result = await async_matrix._read_response()
-        assert result == ""
+        with pytest.raises(HDMIMatrixConnectionError, match="Not connected"):
+            await async_matrix._read_response()
+
+    async def test_disconnect_survives_failed_close(self, connected_async_matrix):
+        """A connection the device dropped can fail to close; state is cleared anyway."""
+        matrix, _, mock_writer = connected_async_matrix
+        mock_writer.wait_closed = AsyncMock(side_effect=ConnectionResetError("reset"))
+
+        await matrix.disconnect()
+
+        assert matrix.writer is None
+        assert matrix.reader is None
+        assert not matrix.is_connected
 
     async def test_connection_closed_returns_partial(self, connected_async_matrix):
         """When reader returns empty bytes, connection is closed."""

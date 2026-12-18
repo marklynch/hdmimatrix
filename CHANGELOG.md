@@ -6,8 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 ### Added
+- `HDMIMatrixConnectionError`, raised when the connection cannot be made or is lost.
+  It subclasses both `ConnectionError` (so `except OSError` catches it) and
+  `RuntimeError` (so code written for earlier versions, which raised `RuntimeError`
+  for these failures, keeps working).
 ### Changed
+- Connection failures that raised `RuntimeError` ("Not connected", "Connection
+  lost during request", "Failed to connect") now raise `HDMIMatrixConnectionError`.
 ### Fixed
+- A connection the device closed or reset while a reply was awaited came back as an
+  empty reply, which looks exactly like a powered-off matrix, so `is_powered_on()`
+  returned `False` after a network glitch. The request is now retried once on a
+  fresh connection, and raises `HDMIMatrixConnectionError` if that fails too. An
+  empty reply now only ever means the device sent nothing before the timeout.
+- Read errors now trigger the reconnect-and-retry that only write errors used to.
+- The synchronous client no longer waits out the full read timeout after the
+  device closes the connection.
+- `AsyncHDMIMatrix.disconnect()` no longer fails, or leaves the connection marked
+  open, when closing a connection the device has already dropped.
 ### Removed
 
 

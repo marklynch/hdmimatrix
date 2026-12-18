@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import re
 import socket
@@ -9,7 +10,7 @@ from enum import Enum
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
-__all__ = ["HDMIMatrix", "AsyncHDMIMatrix", "Commands"]
+__all__ = ["HDMIMatrix", "AsyncHDMIMatrix", "Commands", "HDMIMatrixConnectionError"]
 
 SOCKET_RECV_BUFFER = 2048 # size of socket recieve buffer
 SOCKET_TIMEOUT = 5.0
@@ -20,6 +21,18 @@ INPUT_COUNT = 4          # number of HDMI input ports
 OUTPUT_COUNT = 4         # number of routing output ports (HDBT)
 OUTPUT_POWER_COUNT = 8   # number of power-controllable output ports (4 HDBT + 4 HDMI loop)
 OUTPUT_POWER_CACHE_TTL = 1.0  # seconds to cache output power status
+
+
+class HDMIMatrixConnectionError(ConnectionError, RuntimeError):
+    """The connection to the matrix could not be made, or was lost.
+
+    Raised instead of returning an empty reply, which means the device gave
+    no answer (as it does to most commands while powered off). It is a
+    ConnectionError, so an ``except OSError`` catches it, and also a
+    RuntimeError, so code written against earlier versions, which raised
+    RuntimeError for these failures, keeps working.
+    """
+
 
 class Commands(Enum):
     POWERON = "PowerON."
@@ -473,7 +486,7 @@ class HDMIMatrix(BaseHDMIMatrix):
     def _require_connection(self) -> socket.socket:
         """Return the active socket, or raise if the connection has gone away."""
         if self.connection is None:
-            raise RuntimeError("Not connected. Call connect() first.")
+            raise HDMIMatrixConnectionError("Not connected. Call connect() first.")
         return self.connection
 
     def _process_request(self, request: bytes) -> str:
@@ -481,25 +494,33 @@ class HDMIMatrix(BaseHDMIMatrix):
             if self.auto_reconnect:
                 self.logger.info("Not connected, attempting auto-reconnect...")
                 if not self.connect():
-                    raise RuntimeError("Not connected and auto-reconnect failed.")
+                    raise HDMIMatrixConnectionError("Not connected and auto-reconnect failed.")
             else:
-                raise RuntimeError("Not connected. Call connect() first.")
+                raise HDMIMatrixConnectionError("Not connected. Call connect() first.")
 
         try:
             self._require_connection().send(request)
             self.logger.debug(f'Send Command: {request!r}')
             return self._read_response()
         except (TimeoutError, OSError) as e:
+            # Includes a connection the device closed while we waited for the
+            # reply: _read_response raises HDMIMatrixConnectionError for that.
             self.logger.warning(f"Connection error during request: {e}")
             self.disconnect()
             if self.auto_reconnect:
                 self.logger.info("Attempting auto-reconnect...")
                 if self.connect():
                     self.logger.info("Reconnected, retrying request...")
-                    self._require_connection().send(request)
-                    self.logger.debug(f'Send Command (retry): {request!r}')
-                    return self._read_response()
-            raise RuntimeError(f"Connection lost during request: {e}") from e
+                    try:
+                        self._require_connection().send(request)
+                        self.logger.debug(f'Send Command (retry): {request!r}')
+                        return self._read_response()
+                    except (TimeoutError, OSError) as retry_error:
+                        self.disconnect()
+                        raise HDMIMatrixConnectionError(
+                            f"Connection lost during request: {retry_error}"
+                        ) from retry_error
+            raise HDMIMatrixConnectionError(f"Connection lost during request: {e}") from e
 
     def _read_response(self, timeout: float = 2.0) -> str:
         """
@@ -511,39 +532,27 @@ class HDMIMatrix(BaseHDMIMatrix):
             timeout: Total timeout in seconds
 
         Returns:
-            str: Complete response string or empty string if no response
+            str: Complete response string, or an empty string if the device
+            sent nothing before the timeout (as it does to most commands
+            while powered off).
+
+        Raises:
+            HDMIMatrixConnectionError: If the device closed the connection
+                before sending anything, or the read failed. These used to
+                come back as an empty string, which callers could not tell
+                apart from a device that gave no answer.
         """
-        if not self.connection:
-            return ""
-
+        connection = self._require_connection()
+        original_timeout = connection.gettimeout()
+        connection.settimeout(0.1)  # Short timeout for individual reads
         try:
-            # Set socket to non-blocking mode temporarily
-            original_timeout = self.connection.gettimeout()
-            self.connection.settimeout(0.1)  # Short timeout for individual reads
-        except Exception as e:
-            self.logger.error(f"Error reading response: {e}")
-            return ""
-
-        try:
-            response_parts = []
+            response_parts: list[str] = []
             start_time = time.time()
             last_data_time = start_time
 
             while (time.time() - start_time) < timeout:
                 try:
-                    # Try to read data
-                    data = self.connection.recv(SOCKET_RECV_BUFFER)
-                    if data:
-                        response_parts.append(data.decode('ascii', errors='ignore'))
-                        last_data_time = time.time()
-                        self.logger.debug(f"Received data chunk: {repr(data)}")
-                    else:
-                        # No data received, check if we should continue waiting
-                        if response_parts and (time.time() - last_data_time) > SOCKET_END_OF_DATA_TIMEOUT:
-                            # We got some data but nothing new for 0.5 seconds
-                            break
-                        time.sleep(SOCKET_RECEIVE_DELAY)  # Small delay before next attempt
-
+                    data = connection.recv(SOCKET_RECV_BUFFER)
                 except TimeoutError:
                     # No data available right now
                     if response_parts and (time.time() - last_data_time) > SOCKET_END_OF_DATA_TIMEOUT:
@@ -551,31 +560,36 @@ class HDMIMatrix(BaseHDMIMatrix):
                         break
                     time.sleep(SOCKET_RECEIVE_DELAY)  # Small delay before next attempt
                     continue
+                except OSError as e:
+                    raise HDMIMatrixConnectionError(f"Read failed: {e}") from e
 
-                except Exception as e:
-                    self.logger.error(f"Error during read: {e}")
-                    break
+                if not data:
+                    # recv() returns no bytes only once the device has closed
+                    # the connection (no data yet raises TimeoutError).
+                    if response_parts:
+                        break  # A reply, then the device closed: keep the reply.
+                    raise HDMIMatrixConnectionError("Connection closed by the device")
+                response_parts.append(data.decode('ascii', errors='ignore'))
+                last_data_time = time.time()
+                self.logger.debug(f"Received data chunk: {repr(data)}")
 
             complete_response = ''.join(response_parts).strip()
             if complete_response:
                 self.logger.debug(f"Complete response: {repr(complete_response)}")
-                return complete_response
             else:
                 self.logger.debug("No response received")
-                return ""
-
-        except Exception as e:
-            self.logger.error(f"Error reading response: {e}")
-            return ""
+            return complete_response
         finally:
             # Always restore the original timeout, even if an exception occurred.
-            self.connection.settimeout(original_timeout)
+            # If the socket has failed, the caller disconnects it.
+            with contextlib.suppress(OSError):
+                connection.settimeout(original_timeout)
 
     # Context manager support
     def __enter__(self) -> "HDMIMatrix":
         """Synchronous context manager entry"""
         if not self.connect():
-            raise RuntimeError("Failed to connect")
+            raise HDMIMatrixConnectionError("Failed to connect")
         return self
 
     def __exit__(
@@ -634,11 +648,17 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
     async def disconnect(self) -> None:
         """Close the async connection"""
         if self.writer:
-            self.writer.close()
-            await self.writer.wait_closed()
+            writer = self.writer
+            # Clear the state first, so it is cleared even if closing fails.
             self.writer = None
             self.reader = None
             self._connection_lock = None
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError as e:
+                # Expected when the device has already dropped the connection.
+                self.logger.debug(f"Error while closing the connection: {e}")
             self.logger.info("Async disconnected")
 
     # Simple command methods (get_device_name, power_on, etc.) are
@@ -755,7 +775,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
     def _require_writer(self) -> asyncio.StreamWriter:
         """Return the active stream writer, or raise if the connection has gone away."""
         if self.writer is None:
-            raise RuntimeError("Not connected. Call connect() first.")
+            raise HDMIMatrixConnectionError("Not connected. Call connect() first.")
         return self.writer
 
     async def _process_request(self, request: bytes) -> str:
@@ -763,12 +783,12 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
             if self.auto_reconnect:
                 self.logger.info("Not connected, attempting auto-reconnect...")
                 if not await self.connect():
-                    raise RuntimeError("Not connected and auto-reconnect failed.")
+                    raise HDMIMatrixConnectionError("Not connected and auto-reconnect failed.")
             else:
-                raise RuntimeError("Not connected. Call connect() first.")
+                raise HDMIMatrixConnectionError("Not connected. Call connect() first.")
 
         if not self._connection_lock:
-            raise RuntimeError("Not connected. Call connect() first.")
+            raise HDMIMatrixConnectionError("Not connected. Call connect() first.")
 
         async with self._connection_lock:
             try:
@@ -778,18 +798,28 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
                 self.logger.debug(f'Send Command: {request!r}')
                 return await self._read_response()
             except (OSError, asyncio.TimeoutError) as e:
+                # Includes a connection the device closed while we waited for
+                # the reply: _read_response raises HDMIMatrixConnectionError.
                 self.logger.warning(f"Connection error during request: {e}")
                 await self.disconnect()
                 if self.auto_reconnect:
                     self.logger.info("Attempting auto-reconnect...")
                     if await self.connect():
                         self.logger.info("Reconnected, retrying request...")
-                        writer = self._require_writer()
-                        writer.write(request)
-                        await writer.drain()
-                        self.logger.debug(f'Send Command (retry): {request!r}')
-                        return await self._read_response()
-                raise RuntimeError(f"Connection lost during request: {e}") from e
+                        try:
+                            writer = self._require_writer()
+                            writer.write(request)
+                            await writer.drain()
+                            self.logger.debug(f'Send Command (retry): {request!r}')
+                            return await self._read_response()
+                        except (OSError, asyncio.TimeoutError) as retry_error:
+                            await self.disconnect()
+                            raise HDMIMatrixConnectionError(
+                                f"Connection lost during request: {retry_error}"
+                            ) from retry_error
+                raise HDMIMatrixConnectionError(
+                    f"Connection lost during request: {e}"
+                ) from e
 
     async def _read_response(self, timeout: float = 2.0) -> str:
         """
@@ -799,62 +829,64 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
             timeout: Total timeout in seconds
 
         Returns:
-            str: Complete response string or empty string if no response
+            str: Complete response string, or an empty string if the device
+            sent nothing before the timeout (as it does to most commands
+            while powered off).
+
+        Raises:
+            HDMIMatrixConnectionError: If the device closed the connection
+                before sending anything, or the read failed. These used to
+                come back as an empty string, which callers could not tell
+                apart from a device that gave no answer.
         """
-        if not self.reader:
-            return ""
+        if self.reader is None:
+            raise HDMIMatrixConnectionError("Not connected. Call connect() first.")
+        reader = self.reader
 
-        try:
-            response_parts = []
-            loop = asyncio.get_running_loop()
-            start_time = loop.time()
-            last_data_time = start_time
+        response_parts: list[str] = []
+        loop = asyncio.get_running_loop()
+        start_time = loop.time()
+        last_data_time = start_time
 
-            while (loop.time() - start_time) < timeout:
-                try:
-                    # Try to read data with a short timeout
-                    data = await asyncio.wait_for(
-                        self.reader.read(SOCKET_RECV_BUFFER),
-                        timeout=0.1
-                    )
-
-                    if data:
-                        response_parts.append(data.decode('ascii', errors='ignore'))
-                        last_data_time = loop.time()
-                        self.logger.debug(f"Received data chunk: {repr(data)}")
-                    else:
-                        # Connection closed
-                        break
-
-                except asyncio.TimeoutError:
-                    # No data available right now
-                    if response_parts and (loop.time() - last_data_time) > SOCKET_END_OF_DATA_TIMEOUT:
-                        # We got some data but nothing new for 0.5 seconds
-                        break
-                    await asyncio.sleep(SOCKET_RECEIVE_DELAY)  # Small delay before next attempt
-                    continue
-
-                except Exception as e:
-                    self.logger.error(f"Error during async read: {e}")
+        while (loop.time() - start_time) < timeout:
+            try:
+                # Try to read data with a short timeout
+                data = await asyncio.wait_for(
+                    reader.read(SOCKET_RECV_BUFFER),
+                    timeout=0.1
+                )
+            except asyncio.TimeoutError:
+                # No data available right now
+                if response_parts and (loop.time() - last_data_time) > SOCKET_END_OF_DATA_TIMEOUT:
+                    # We got some data but nothing new for 0.5 seconds
                     break
+                await asyncio.sleep(SOCKET_RECEIVE_DELAY)  # Small delay before next attempt
+                continue
+            except OSError as e:
+                raise HDMIMatrixConnectionError(f"Read failed: {e}") from e
 
-            complete_response = ''.join(response_parts).strip()
-            if complete_response:
-                self.logger.debug(f"Complete response: {repr(complete_response)}")
-                return complete_response
-            else:
-                self.logger.debug("No response received")
-                return ""
+            if not data:
+                # read() returns no bytes only once the device has closed the
+                # connection (no data yet times out instead).
+                if response_parts:
+                    break  # A reply, then the device closed: keep the reply.
+                raise HDMIMatrixConnectionError("Connection closed by the device")
+            response_parts.append(data.decode('ascii', errors='ignore'))
+            last_data_time = loop.time()
+            self.logger.debug(f"Received data chunk: {repr(data)}")
 
-        except Exception as e:
-            self.logger.error(f"Error reading async response: {e}")
-            return ""
+        complete_response = ''.join(response_parts).strip()
+        if complete_response:
+            self.logger.debug(f"Complete response: {repr(complete_response)}")
+        else:
+            self.logger.debug("No response received")
+        return complete_response
 
     # Async context manager support
     async def __aenter__(self) -> "AsyncHDMIMatrix":
         """Async context manager entry"""
         if not await self.connect():
-            raise RuntimeError("Failed to connect")
+            raise HDMIMatrixConnectionError("Failed to connect")
         return self
 
     async def __aexit__(

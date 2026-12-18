@@ -5,7 +5,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from hdmimatrix.hdmimatrix import SOCKET_RECV_BUFFER, SOCKET_TIMEOUT, HDMIMatrix
+from hdmimatrix.hdmimatrix import (
+    SOCKET_RECV_BUFFER,
+    SOCKET_TIMEOUT,
+    HDMIMatrix,
+    HDMIMatrixConnectionError,
+)
 
 from .conftest import TEST_HOST, TEST_PORT, WELCOME_DATA, make_recv_side_effect
 
@@ -272,10 +277,10 @@ class TestReadResponse:
 
         assert result == ""
 
-    def test_not_connected_returns_empty(self, sync_matrix):
+    def test_not_connected_raises(self, sync_matrix):
         sync_matrix.connection = None
-        result = sync_matrix._read_response()
-        assert result == ""
+        with pytest.raises(HDMIMatrixConnectionError, match="Not connected"):
+            sync_matrix._read_response()
 
     def test_restores_original_timeout(self, connected_sync_matrix):
         matrix, mock_sock = connected_sync_matrix

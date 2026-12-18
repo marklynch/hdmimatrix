@@ -1,3 +1,3 @@
-from .hdmimatrix import AsyncHDMIMatrix, HDMIMatrix
+from .hdmimatrix import AsyncHDMIMatrix, HDMIMatrix, HDMIMatrixConnectionError
 
-__all__ = ["AsyncHDMIMatrix", "HDMIMatrix"]
+__all__ = ["AsyncHDMIMatrix", "HDMIMatrix", "HDMIMatrixConnectionError"]

@@ -54,6 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   system's TCP timeout, about 2 minutes on Linux, and the `async with` block waited with it.
 ### Deprecated
 ### Security
+- The release workflow's GitHub Actions are pinned to commit SHAs, so a moved tag or
+  branch can't change what runs. That includes the PyPI publish action, which was on
+  its moving `release/v1` branch and runs with the token that can publish the package.
+- A release run no longer restores the pip cache, which is shared with ordinary
+  branch runs.
+- Dependabot opens a monthly PR to update the pinned actions.
 
 
 ## [0.8.0] - 2026-12-18

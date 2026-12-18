@@ -6,9 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 ### Added
+- `SOCKET_READ_TIMEOUT` (2 seconds): the longest to wait for a whole reply. It was
+  hard-coded.
 ### Changed
 ### Removed
 ### Fixed
+- A reply that arrived after the read timeout, or was cut off by it, was read as the
+  next command's reply (e.g. `get_device_type()` returning the device name). After a
+  read that times out, the next command now reconnects first, which discards anything
+  still to arrive. This costs a reconnect only after a timeout. With
+  `auto_reconnect=False` the connection is kept, so the problem can still happen.
 - `AsyncHDMIMatrix.connect()` now gives up after `SOCKET_TIMEOUT` (5 seconds), like the
   synchronous client. Connecting to an unreachable host could wait for the operating
   system's TCP timeout, about 2 minutes on Linux, and the `async with` block waited with it.

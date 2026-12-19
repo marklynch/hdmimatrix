@@ -31,7 +31,7 @@ def make_wait_for_replacement(side_effects):
             if isinstance(effect, type) and issubclass(effect, BaseException):
                 raise effect()
             return effect
-        raise asyncio.TimeoutError()
+        raise TimeoutError()
 
     return fake_wait_for
 
@@ -131,7 +131,7 @@ class TestAsyncConnection:
                 return await real_wait_for(coro, timeout=timeout)
             if asyncio.iscoroutine(coro):
                 coro.close()
-            raise asyncio.TimeoutError()
+            raise TimeoutError()
 
         with (
             patch(

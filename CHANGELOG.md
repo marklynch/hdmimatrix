@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 ### Added
+### Changed
+### Removed
+### Fixed
+### Deprecated
+### Security
+
+
+## [0.9.0] - 2026-12-19
+### Added
 - `SOCKET_READ_TIMEOUT` (2 seconds): the longest to wait for a whole reply. It was
   hard-coded.
 ### Changed
@@ -23,7 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `HDMIMatrixConnectionError` raised when connecting fails now says why, e.g.
   "Failed to connect to 192.168.0.178:4001: [Errno 61] Connection refused", instead
   of only "Failed to connect".
-### Removed
 ### Fixed
 - `is_output_on()` could return an output's state from before a command that changed
   it: `output_on()`, `output_off()`, `all_outputs_on()`/`all_outputs_off()` and
@@ -52,7 +60,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AsyncHDMIMatrix.connect()` now gives up after `SOCKET_TIMEOUT` (5 seconds), like the
   synchronous client. Connecting to an unreachable host could wait for the operating
   system's TCP timeout, about 2 minutes on Linux, and the `async with` block waited with it.
-### Deprecated
 ### Security
 - The release workflow's GitHub Actions are pinned to commit SHAs, so a moved tag or
   branch can't change what runs. That includes the PyPI publish action, which was on

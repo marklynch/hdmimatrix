@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 ### Added
+### Changed
+### Removed
+### Fixed
+### Deprecated
+### Security
+
+## [0.10.0] - 2026-12-20
+### Added
 - Tested on Python 3.14 and 3.15. The package now lists each supported Python version on PyPI
 - Tests for the remaining untested failure paths: the async client failing to connect after the connection opens, the sync client getting a reply just before the device closes the connection, and the sync client with `auto_reconnect` off after a reply was cut short
 ### Changed
@@ -15,9 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - Support for Python 3.10, which reached end of life on 2026-10-01. The package now needs Python 3.11 or later. pip keeps 0.9.1 on Python 3.10
 - The unused `timeout` parameter of the internal `_read_response()`. Reads always wait at most `SOCKET_READ_TIMEOUT`, as before
-### Fixed
-### Deprecated
-### Security
 
 
 ## [0.9.1] - 2026-12-19

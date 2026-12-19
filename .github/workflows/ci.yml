@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# Third-party actions are pinned to commit SHAs (with the release as a
+# comment), so a moved tag or branch can't change what runs. The pip cache is
+# shared with ordinary branch runs, so a release run (a tag push, through
+# release.yml) doesn't restore it.
+
 jobs:
   test:
     name: Test (Python ${{ matrix.python-version }})
@@ -20,15 +25,15 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # setuptools-scm derives the version from git history.
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-          cache: pip
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'pip' || '' }}
           cache-dependency-path: pyproject.toml
 
       - name: Install package with dev dependencies
@@ -44,15 +49,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # setuptools-scm derives the version from git history.
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-          cache: pip
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'pip' || '' }}
           cache-dependency-path: pyproject.toml
 
       - name: Install package with dev dependencies
@@ -68,15 +73,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # setuptools-scm derives the version from git history.
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-          cache: pip
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'pip' || '' }}
           cache-dependency-path: pyproject.toml
 
       - name: Install package with dev dependencies

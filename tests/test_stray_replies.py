@@ -7,6 +7,7 @@ next request reconnects first, which discards anything still to arrive.
 Real TCP server; the timeouts are shortened to keep the tests fast.
 """
 
+import logging
 from collections.abc import Iterator
 from unittest.mock import patch
 
@@ -91,3 +92,16 @@ def test_sync_complete_replies_keep_the_connection(server: ScriptedServer) -> No
         assert matrix.get_device_name() == DEVICE_NAME
         assert matrix.get_device_type() == DEVICE_TYPE
     assert server.connections == 1
+
+
+@pytest.mark.parametrize("server", [["late"]], indirect=True)
+def test_sync_without_auto_reconnect_keeps_the_connection(
+    server: ScriptedServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With auto_reconnect off, the library does not open connections itself."""
+    matrix = HDMIMatrix("127.0.0.1", server.port, auto_reconnect=False)
+    with caplog.at_level(logging.DEBUG, logger="hdmimatrix"), matrix:
+        matrix.get_device_name()
+        matrix.get_device_type()
+    assert server.connections == 1
+    assert "auto_reconnect is off" in caplog.text

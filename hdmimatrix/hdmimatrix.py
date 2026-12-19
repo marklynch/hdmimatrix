@@ -627,14 +627,11 @@ class HDMIMatrix(BaseHDMIMatrix):
                         ) from retry_error
             raise HDMIMatrixConnectionError(f"Connection lost during request: {e}") from e
 
-    def _read_response(self, timeout: float | None = None) -> str:
+    def _read_response(self) -> str:
         """
         Read all available response data from the device - this uses a timeout
         based method as there is no protocol format and output can be multiple
-        lines.
-
-        Args:
-            timeout: Total timeout in seconds (default SOCKET_READ_TIMEOUT)
+        lines. Waits at most SOCKET_READ_TIMEOUT seconds in all.
 
         Returns:
             str: Complete response string, or an empty string if the device
@@ -647,8 +644,6 @@ class HDMIMatrix(BaseHDMIMatrix):
                 come back as an empty string, which callers could not tell
                 apart from a device that gave no answer.
         """
-        if timeout is None:
-            timeout = SOCKET_READ_TIMEOUT
         connection = self._require_connection()
         original_timeout = connection.gettimeout()
         connection.settimeout(0.1)  # Short timeout for individual reads
@@ -659,7 +654,7 @@ class HDMIMatrix(BaseHDMIMatrix):
             start_time = time.monotonic()
             last_data_time = start_time
 
-            while (time.monotonic() - start_time) < timeout:
+            while (time.monotonic() - start_time) < SOCKET_READ_TIMEOUT:
                 try:
                     data = connection.recv(SOCKET_RECV_BUFFER)
                 except TimeoutError:
@@ -1006,12 +1001,10 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
                 f"Connection lost during request: {e}"
             ) from e
 
-    async def _read_response(self, timeout: float | None = None) -> str:
+    async def _read_response(self) -> str:
         """
-        Read all available response data from the device asynchronously
-
-        Args:
-            timeout: Total timeout in seconds (default SOCKET_READ_TIMEOUT)
+        Read all available response data from the device asynchronously.
+        Waits at most SOCKET_READ_TIMEOUT seconds in all.
 
         Returns:
             str: Complete response string, or an empty string if the device
@@ -1027,8 +1020,6 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         if self.reader is None:
             raise HDMIMatrixConnectionError("Not connected. Call connect() first.")
         reader = self.reader
-        if timeout is None:
-            timeout = SOCKET_READ_TIMEOUT
 
         response_parts: list[str] = []
         received = 0
@@ -1037,7 +1028,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
         start_time = loop.time()
         last_data_time = start_time
 
-        while (loop.time() - start_time) < timeout:
+        while (loop.time() - start_time) < SOCKET_READ_TIMEOUT:
             try:
                 # Try to read data with a short timeout
                 data = await asyncio.wait_for(

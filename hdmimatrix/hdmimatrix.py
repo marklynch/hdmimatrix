@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import inspect
 import logging
 import re
 import socket
@@ -17,6 +18,10 @@ SOCKET_RECV_BUFFER = 2048 # size of socket recieve buffer
 SOCKET_TIMEOUT = 5.0
 SOCKET_END_OF_DATA_TIMEOUT = 0.5 # if no data recieved assume end of message
 SOCKET_READ_TIMEOUT = 2.0 # longest to wait for a whole reply
+SOCKET_WELCOME_TIMEOUT = 1.0 # longest to wait for a welcome banner after connecting
+# Largest reply kept. Real replies are at most a few hundred bytes; the limit
+# stops a faulty or hostile device from making a read collect data without end.
+MAX_RESPONSE_SIZE = 16 * 1024
 SOCKET_RECEIVE_DELAY = 0.05 # delay between recieves
 
 INPUT_COUNT = 4          # number of HDMI input ports
@@ -221,7 +226,7 @@ class BaseHDMIMatrix(ABC):
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        is_async = asyncio.iscoroutinefunction(cls.__dict__.get("_process_request"))
+        is_async = inspect.iscoroutinefunction(cls.__dict__.get("_process_request"))
         for name, (doc, cmd) in BaseHDMIMatrix._SIMPLE_COMMANDS.items():
             if name not in cls.__dict__:
                 cmd_bytes = cmd.value.encode("ascii")
@@ -416,11 +421,16 @@ class HDMIMatrix(BaseHDMIMatrix):
             self._needs_fresh_connection = False
 
             # Discard any welcome banner; ignore timeout if device sends none.
+            # Wait only SOCKET_WELCOME_TIMEOUT for it, as the async client does,
+            # not the 5-second connect timeout.
+            self.connection.settimeout(SOCKET_WELCOME_TIMEOUT)
             try:
                 data = self.connection.recv(SOCKET_RECV_BUFFER)
                 self.logger.debug(f"Discarding: {data!r}")
             except TimeoutError:
                 pass  # No welcome data — that's fine.
+            finally:
+                self.connection.settimeout(SOCKET_TIMEOUT)
 
             return True
 
@@ -644,6 +654,7 @@ class HDMIMatrix(BaseHDMIMatrix):
         connection.settimeout(0.1)  # Short timeout for individual reads
         try:
             response_parts: list[str] = []
+            received = 0
             ended_cleanly = False
             start_time = time.monotonic()
             last_data_time = start_time
@@ -672,11 +683,19 @@ class HDMIMatrix(BaseHDMIMatrix):
                 response_parts.append(data.decode('ascii', errors='ignore'))
                 last_data_time = time.monotonic()
                 self.logger.debug(f"Received data chunk: {repr(data)}")
+                received += len(data)
+                if received >= MAX_RESPONSE_SIZE:
+                    # Leaves ended_cleanly False, so the next command reconnects
+                    # and discards whatever else the device is still sending.
+                    self.logger.warning(
+                        f"Reply exceeded {MAX_RESPONSE_SIZE} bytes; truncating it"
+                    )
+                    break
 
             if not ended_cleanly:
                 # Timed out: the reply, or the rest of it, may still arrive.
                 self._needs_fresh_connection = True
-            complete_response = ''.join(response_parts).strip()
+            complete_response = ''.join(response_parts)[:MAX_RESPONSE_SIZE].strip()
             if complete_response:
                 self.logger.debug(f"Complete response: {repr(complete_response)}")
             else:
@@ -770,7 +789,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
             try:
                 data = await asyncio.wait_for(
                     self.reader.read(SOCKET_RECV_BUFFER),
-                    timeout=1.0
+                    timeout=SOCKET_WELCOME_TIMEOUT
                 )
                 self.logger.debug(f"Discarding: {data!r}")
             except asyncio.TimeoutError:
@@ -1012,6 +1031,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
             timeout = SOCKET_READ_TIMEOUT
 
         response_parts: list[str] = []
+        received = 0
         ended_cleanly = False
         loop = asyncio.get_running_loop()
         start_time = loop.time()
@@ -1045,11 +1065,17 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
             response_parts.append(data.decode('ascii', errors='ignore'))
             last_data_time = loop.time()
             self.logger.debug(f"Received data chunk: {repr(data)}")
+            received += len(data)
+            if received >= MAX_RESPONSE_SIZE:
+                # Leaves ended_cleanly False, so the next command reconnects
+                # and discards whatever else the device is still sending.
+                self.logger.warning(f"Reply exceeded {MAX_RESPONSE_SIZE} bytes; truncating it")
+                break
 
         if not ended_cleanly:
             # Timed out: the reply, or the rest of it, may still arrive.
             self._needs_fresh_connection = True
-        complete_response = ''.join(response_parts).strip()
+        complete_response = ''.join(response_parts)[:MAX_RESPONSE_SIZE].strip()
         if complete_response:
             self.logger.debug(f"Complete response: {repr(complete_response)}")
         else:

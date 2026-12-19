@@ -184,14 +184,22 @@ class ScriptedServer:
       - "late": reply after ``delay`` seconds
       - "slow": send the reply one character every ``chunk_interval``
         seconds, three times over, so it outlasts a short read timeout
+      - "flood": send data without end (up to 1 MiB), like a faulty device
+
+    With ``banner=False`` it sends no welcome banner on connecting.
 
     It answers "/*Type." with DEVICE_TYPE and anything else with DEVICE_NAME.
     """
 
     def __init__(
-        self, script: list[str], delay: float = 0.8, chunk_interval: float = 0.05
+        self,
+        script: list[str],
+        delay: float = 0.8,
+        chunk_interval: float = 0.05,
+        banner: bool = True,
     ) -> None:
         self.script = script
+        self.banner = banner
         self.delay = delay
         self.chunk_interval = chunk_interval
         self.connections = 0
@@ -221,7 +229,8 @@ class ScriptedServer:
         with conn:
             try:
                 # A banner lets connect() return at once instead of waiting for one.
-                conn.sendall(b"Welcome\r\n")
+                if self.banner:
+                    conn.sendall(b"Welcome\r\n")
                 buf = b""
                 while data := conn.recv(256):
                     buf += data
@@ -236,6 +245,10 @@ class ScriptedServer:
                             conn.setsockopt(
                                 socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
                             )
+                            return
+                        if behaviour == "flood":
+                            for _ in range(1024):
+                                conn.sendall(b"x" * 1024)
                             return
                         if behaviour == "late":
                             time.sleep(self.delay)

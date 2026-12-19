@@ -13,6 +13,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 
+## [0.9.1] - 2026-12-19
+### Fixed
+- The synchronous client waited up to 5 seconds for a welcome banner when connecting to
+  a device that sends none. It now waits 1 second (`SOCKET_WELCOME_TIMEOUT`), as the
+  async client does.
+- A reply is now capped at 16 KiB (`MAX_RESPONSE_SIZE`). A faulty device that kept
+  sending could make a read collect data for the whole read timeout; the read now stops
+  at the cap, and the next command reconnects to discard the rest.
+- Replaced `asyncio.iscoroutinefunction`, which is deprecated in Python 3.14 and due to
+  be removed in 3.16, with `inspect.iscoroutinefunction`.
+
+
 ## [0.9.0] - 2026-12-19
 ### Added
 - `SOCKET_READ_TIMEOUT` (2 seconds): the longest to wait for a whole reply. It was

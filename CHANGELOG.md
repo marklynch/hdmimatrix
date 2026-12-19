@@ -6,8 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 ### Added
+- Tested on Python 3.14 and 3.15. The package now lists each supported Python version on PyPI
 ### Changed
+- Lint, type checking and the release build run on Python 3.14, the version Home Assistant uses
+- Set pytest-asyncio's `asyncio_default_fixture_loop_scope` to `function`, which stops a warning on every test run
+- Timeouts are caught as the built-in `TimeoutError`. Since Python 3.11 `asyncio.TimeoutError` is the same class, so this changes nothing
 ### Removed
+- Support for Python 3.10, which reached end of life on 2026-10-01. The package now needs Python 3.11 or later. pip keeps 0.9.1 on Python 3.10
 ### Fixed
 ### Deprecated
 ### Security

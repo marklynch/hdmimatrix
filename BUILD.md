@@ -19,7 +19,7 @@ in sync.
 
 The workflow then:
 
-1. Runs the full test matrix (Python 3.10–3.13), lint, and type check. Nothing is
+1. Runs the full test matrix (Python 3.11–3.15), lint, and type check. Nothing is
    published if any of them fail.
 2. Builds the sdist + wheel from the tag and runs `twine check`.
 3. Verifies the built distributions carry the tag's version, which catches a

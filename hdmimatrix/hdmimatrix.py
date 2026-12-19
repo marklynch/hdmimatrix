@@ -776,7 +776,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
                 asyncio.open_connection(self.host, self.port),
                 timeout=SOCKET_TIMEOUT,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return self._connect_failed(f"timed out after {SOCKET_TIMEOUT} seconds")
         except Exception as e:
             return self._connect_failed(str(e) or type(e).__name__)
@@ -792,7 +792,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
                     timeout=SOCKET_WELCOME_TIMEOUT
                 )
                 self.logger.debug(f"Discarding: {data!r}")
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # No welcome data, that's fine
                 pass
 
@@ -982,7 +982,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
             await writer.drain()
             self.logger.debug(f'Send Command: {request!r}')
             return await self._read_response()
-        except (OSError, asyncio.TimeoutError) as e:
+        except (TimeoutError, OSError) as e:
             # Includes a connection the device closed while we waited for
             # the reply: _read_response raises HDMIMatrixConnectionError.
             self.logger.warning(f"Connection error during request: {e}")
@@ -997,7 +997,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
                         await writer.drain()
                         self.logger.debug(f'Send Command (retry): {request!r}')
                         return await self._read_response()
-                    except (OSError, asyncio.TimeoutError) as retry_error:
+                    except (TimeoutError, OSError) as retry_error:
                         await self.disconnect()
                         raise HDMIMatrixConnectionError(
                             f"Connection lost during request: {retry_error}"
@@ -1044,7 +1044,7 @@ class AsyncHDMIMatrix(BaseHDMIMatrix):
                     reader.read(SOCKET_RECV_BUFFER),
                     timeout=0.1
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # No data available right now
                 if response_parts and (loop.time() - last_data_time) > SOCKET_END_OF_DATA_TIMEOUT:
                     # We got some data but nothing new for 0.5 seconds

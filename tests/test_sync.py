@@ -303,6 +303,17 @@ class TestReadResponse:
         assert 0.1 in timeout_calls
         assert timeout_calls[-1] == 5.0
 
+    def test_connection_closed_returns_partial(self, connected_sync_matrix):
+        """A reply followed by the device closing the connection keeps the reply."""
+        matrix, mock_sock = connected_sync_matrix
+        mock_sock.recv.side_effect = [b"Partial", b""]
+
+        result = matrix._read_response()
+
+        assert result == "Partial"
+        # The reply ended, so the next command needs no fresh connection.
+        assert matrix._needs_fresh_connection is False
+
     def test_strips_whitespace(self, connected_sync_matrix):
         matrix, mock_sock = connected_sync_matrix
         mock_sock.recv.side_effect = make_recv_side_effect([b"  Device OK  \r\n"])

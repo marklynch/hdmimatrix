@@ -178,6 +178,36 @@ class TestAsyncConnection:
     async def test_disconnect_when_not_connected(self, async_matrix):
         await async_matrix.disconnect()  # should not raise
 
+    async def test_connect_fails_while_reading_the_banner(self):
+        """A connection that fails before its banner arrives is closed, not left open."""
+        matrix = AsyncHDMIMatrix(TEST_HOST, TEST_PORT)
+        mock_reader = MagicMock()
+        mock_reader.read = AsyncMock(side_effect=ConnectionResetError("reset by peer"))
+        mock_writer = MagicMock()
+        mock_writer.close = MagicMock()
+        mock_writer.wait_closed = AsyncMock()
+        mock_writer.is_closing = MagicMock(return_value=False)
+
+        with patch(
+            "hdmimatrix.hdmimatrix.asyncio.open_connection",
+            new_callable=AsyncMock,
+            return_value=(mock_reader, mock_writer),
+        ):
+            result = await matrix.connect()
+
+        assert result is False
+        assert not matrix.is_connected
+        assert matrix.writer is None
+        assert matrix.reader is None
+        mock_writer.close.assert_called_once()
+        mock_writer.wait_closed.assert_awaited_once()
+        assert matrix._last_connect_error == "reset by peer"
+
+    def test_require_writer_raises_when_not_connected(self, async_matrix):
+        """Requests check is_connected first, so this guards only against a bug."""
+        with pytest.raises(HDMIMatrixConnectionError, match="Not connected"):
+            async_matrix._require_writer()
+
     def test_is_connected_true(self, async_matrix):
         mock_writer = MagicMock()
         mock_writer.is_closing.return_value = False
